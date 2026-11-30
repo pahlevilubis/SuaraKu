@@ -44,6 +44,11 @@ Source: "..\dist\SuaraKu\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdi
 ; Bersihkan file versi lama supaya tidak campur aduk saat update.
 Type: filesandordirs; Name: "{app}\_internal"
 
+[UninstallDelete]
+; Salinan mesin download & model yang diunduh di folder user.
+Type: filesandordirs; Name: "{localappdata}\SuaraKu\bin"
+Type: filesandordirs; Name: "{localappdata}\SuaraKu\models"
+
 [Icons]
 Name: "{autoprograms}\SuaraKu"; Filename: "{app}\SuaraKu.exe"
 Name: "{autodesktop}\SuaraKu"; Filename: "{app}\SuaraKu.exe"; Tasks: desktopicon

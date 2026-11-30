@@ -17,6 +17,7 @@ from .page_about import AboutPage
 from .page_claude import ClaudePage
 from .page_convert import ConvertPage
 from .page_cut import CutPage
+from .page_download import DownloadPage
 from .page_effect import EffectPage
 from .page_live import LivePage
 from .page_merge import MergePage
@@ -40,6 +41,7 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(QSize(980, 640))
 
         self.convert = ConvertPage()
+        self.download = DownloadPage()
         self.cut = CutPage()
         self.record = RecordPage()
         self.effect = EffectPage()
@@ -50,6 +52,7 @@ class MainWindow(QMainWindow):
         self.claude = ClaudePage()
         self.about = AboutPage()
         pages = [
+            ("Download", "YouTube, TikTok, IG, dll → MP3/MP4", self.download),
             ("Konversi", "MP4 → MP3 & format lain", self.convert),
             ("Potong", "Potong audio & video, buang hening", self.cut),
             ("Rekam Suara", "Manual / otomatis + teleprompter", self.record),
@@ -61,7 +64,7 @@ class MainWindow(QMainWindow):
             ("✨ Asisten Claude", "Naskah, rapikan rekaman, caption", self.claude),
             ("Tentang", "Versi & tips", self.about),
         ]
-        self._pages = {"convert": self.convert, "cut": self.cut, "record": self.record,
+        self._pages = {"download": self.download, "convert": self.convert, "cut": self.cut, "record": self.record,
                        "effect": self.effect, "transcribe": self.transcribe, "tts": self.tts,
                        "merge": self.merge, "live": self.live, "claude": self.claude,
                        "about": self.about}
@@ -124,6 +127,12 @@ class MainWindow(QMainWindow):
         self.claude.send_to_tts.connect(lambda t: self._goto(self.tts, self.tts.set_text, t))
         self.transcribe.caption_request.connect(
             lambda t: self._goto(self.claude, self.claude.set_source_text, t))
+        self.download.to_cut.connect(lambda p: self._goto(self.cut, self.cut.set_file, p))
+        self.download.to_effect.connect(lambda p: self._goto(self.effect, self.effect.set_file, p))
+        self.download.to_merge_video.connect(lambda p: self._goto(self.merge, self.merge.set_video, p))
+        self.download.to_merge_music.connect(lambda p: self._goto(self.merge, self.merge.set_music, p))
+        self.download.to_transcribe.connect(
+            lambda p: self._goto(self.transcribe, self.transcribe.set_file, p))
         common.set_navigator(lambda name: self._goto(self._pages[name], lambda _x: None, "")
                              if name in self._pages else None)
 
@@ -147,6 +156,7 @@ class MainWindow(QMainWindow):
         self.record.shutdown()
         self.live.shutdown()
         self.cut.shutdown()
+        self.download.shutdown()
         for panel in self.findChildren(TaskPanel):
             if panel.thread:
                 panel.thread.cancel()

@@ -142,6 +142,9 @@ class MergePage(QWidget):
     def set_video(self, path: str) -> None:
         self.video.set_path(path)
 
+    def set_music(self, path: str) -> None:
+        self.music.set_path(path)
+
     def set_narration(self, path: str) -> None:
         self.narr.set_path(path)
 

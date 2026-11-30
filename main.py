@@ -305,7 +305,71 @@ def selftest(report: str) -> int:
                 raise RuntimeError("penyimpanan API key gagal")
             return enc.split(":")[0]
 
+        def _download():
+            import threading as _th
+            from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+            from suaraku.core import download
+            from suaraku.ui.page_download import DownloadPage
+            exe = download.ytdlp_path()
+            ver = download.version()
+            deno = download.deno_path()
+            if not ver:
+                raise RuntimeError(f"yt-dlp tidak jalan: {exe}")
+            if not deno or tools.run([deno, "--version"]).returncode != 0:
+                raise RuntimeError("deno.exe tidak ada / tidak jalan")
+            folder = str(tmp)
+
+            class H(SimpleHTTPRequestHandler):
+                def __init__(self, *a, **k):
+                    super().__init__(*a, directory=folder, **k)
+
+                def log_message(self, *a):
+                    pass
+
+                def do_GET(self):
+                    path = self.translate_path(self.path)
+                    rng = self.headers.get("Range")
+                    if not rng or not os.path.isfile(path):
+                        return super().do_GET()
+                    size = os.path.getsize(path)
+                    a, _, b = rng.replace("bytes=", "").partition("-")
+                    a, b = int(a or 0), min(int(b) if b else size - 1, size - 1)
+                    self.send_response(206)
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Content-Range", f"bytes {a}-{b}/{size}")
+                    self.send_header("Content-Length", str(b - a + 1))
+                    self.end_headers()
+                    with open(path, "rb") as f:
+                        f.seek(a)
+                        self.wfile.write(f.read(b - a + 1))
+
+            vid = str(tmp / "klip.mp4")
+            tools.run([tools.ffmpeg_path(), "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+                       "testsrc=size=640x360:rate=25:duration=5", "-f", "lavfi", "-i",
+                       "sine=f=330:d=5", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+                       "-shortest", vid])
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+            _th.Thread(target=srv.serve_forever, daemon=True).start()
+            url = f"http://127.0.0.1:{srv.server_address[1]}/klip.mp4"
+            try:
+                got = []
+                for kind, a, b in (("mp3", None, None), ("v720", 1.0, 3.0)):
+                    files = download.Downloader().run(download.Request(
+                        url, kind, str(tmp / "unduhan"), start=a, end=b, embed=True))
+                    i = tools.probe(files[0])
+                    if not i.has_audio or (kind == "v720") != i.is_video:
+                        raise RuntimeError(f"hasil {kind} salah: {i}")
+                    got.append(f"{kind} {i.duration:.1f}s")
+            finally:
+                srv.shutdown()
+            page = DownloadPage()
+            page._show_info(download.Info(url=url, title="Uji", channel="SuaraKu", duration=5))
+            page._show_results([download.Entry(url, "Hasil 1", "Ch", 61)])
+            page._done([str(tmp / "unduhan" / "x.mp3")])
+            return f"yt-dlp {ver} · deno ok · {', '.join(got)}"
+
         check("Modul suara AI", _edge)
+        check("Mesin download (yt-dlp + Deno)", _download)
         check("Menu Potong (Qt sungguhan)", _cut_ui)
         check("Gabung + subtitle otomatis", _merge_subs)
         check("Asisten Claude + kunci terenkripsi", _claude_ui)

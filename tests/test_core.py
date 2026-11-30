@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT))
 
 import os  # noqa: E402
 
-from suaraku.core import edl, effects, jobs, live, stt, subs, tools, vad  # noqa: E402
+from suaraku.core import download, edl, effects, jobs, live, stt, subs, tools, vad  # noqa: E402
 
 TMP = Path(tempfile.mkdtemp(prefix="suaraku-test-"))
 
@@ -496,6 +496,128 @@ def test_claude_client():
     finally:
         claude.API_URL, claude.MODELS_URL = old
         srv.shutdown()
+
+
+def _range_server(folder: str):
+    """HTTP server kecil yang mendukung Range (dibutuhkan FFmpeg untuk lompat ke menit tertentu)."""
+    import threading as _th
+    from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+    class H(SimpleHTTPRequestHandler):
+        def __init__(self, *a, **k):
+            super().__init__(*a, directory=folder, **k)
+
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            path = self.translate_path(self.path)
+            rng = self.headers.get("Range")
+            if not rng or not os.path.isfile(path):
+                return super().do_GET()
+            size = os.path.getsize(path)
+            a, _, b = rng.replace("bytes=", "").partition("-")
+            a = int(a or 0)
+            b = min(int(b) if b else size - 1, size - 1)
+            self.send_response(206)
+            self.send_header("Content-Type", self.guess_type(path))
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Range", f"bytes {a}-{b}/{size}")
+            self.send_header("Content-Length", str(b - a + 1))
+            self.end_headers()
+            with open(path, "rb") as f:
+                f.seek(a)
+                self.wfile.write(f.read(b - a + 1))
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    _th.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def test_download_helpers():
+    r = download.Request("https://youtu.be/x", "v1080", "C:/x", start=75.5, end=90)
+    try:
+        args = download.build_args(r)
+    except download.DownloadError:
+        print("     (lewati: yt-dlp tidak ada)")
+        return
+    assert "*0:01:15.500-0:01:30.000" in args and "--force-keyframes-at-cuts" in args
+    assert "res:1080,vcodec:h264,acodec:m4a" in args and "--no-playlist" in args
+    a2 = download.build_args(download.Request("u", "mp3", "f", playlist=True, mp3_quality=192))
+    assert "--yes-playlist" in a2 and "192K" in a2 and any("playlist_index" in x for x in a2)
+    p = download.parse_progress("[SK] 500 1000 NA 2048.5 3")
+    assert p and abs(p.fraction - 0.5) < 1e-9 and p.eta == 3 and p.speed == 2048.5
+    p2 = download.parse_progress("[SK] 100 NA 1000 NA NA", p)
+    assert p2 and abs(p2.fraction - 0.1) < 1e-9 and p2.phase == 2 and p2.eta == -1
+    assert download.parse_progress("[download] 5%") is None
+    e = download.friendly_error("WARNING: x\nERROR: [youtube] abc: Sign in to confirm you're not a bot")
+    assert "robot" in e
+    e = download.friendly_error("ERROR: Requested format is not available")
+    assert "Format" in e and "tidak tersedia untuk video" in e
+    assert "umur" not in download.friendly_error("ERROR: unable to download webpage: image")
+
+
+def test_download_local():
+    try:
+        download.ytdlp_path()
+    except download.DownloadError:
+        print("     (lewati: yt-dlp tidak ada)")
+        return
+    folder = TMP / "srv"
+    folder.mkdir(exist_ok=True)
+    src = folder / "klip.mp4"
+    subprocess.run([tools.ffmpeg_path(), "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                    "testsrc=size=640x360:rate=25:duration=6", "-f", "lavfi", "-i",
+                    "sine=f=330:d=6", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+                    "-shortest", str(src)], check=True)
+    srv = _range_server(str(folder))
+    url = f"http://127.0.0.1:{srv.server_address[1]}/klip.mp4"
+    out = str(TMP / "unduhan")
+    try:
+        info = download.fetch_info(url)
+        assert info.title == "klip" and not info.is_playlist, info
+        cases = [("mp3", None, None, 6.0, False), ("m4a", None, None, 6.0, False),
+                 ("mp3", 1.0, 3.0, 2.0, False), ("v720", None, None, 6.0, True),
+                 ("v480", 2.0, 4.0, 2.0, True)]
+        for kind, a, b, expect, video in cases:
+            prog, stages = [], []
+            files = download.Downloader().run(
+                download.Request(url, kind, out, start=a, end=b, embed=(kind == "mp3")),
+                prog.append, stages.append)
+            i = tools.probe(files[0])
+            assert i.has_audio and i.is_video == video, (kind, i)
+            assert abs(i.duration - expect) < 0.6, (kind, a, b, i.duration)
+            assert prog, kind
+            if not video:
+                assert files[0].endswith("." + kind), files
+            for f in files:
+                os.remove(f)
+        # batal
+        import threading as _th
+        dl = download.Downloader()
+        _th.Timer(0.05, dl.cancel).start()
+        try:
+            dl.run(download.Request(url, "v720", out, start=0, end=5), None, None)
+        except (download.DownloadCancelled, download.DownloadError):
+            pass
+    finally:
+        srv.shutdown()
+
+
+def test_download_youtube_live():
+    """Hanya di server build (butuh internet). Gagal di sini TIDAK menggagalkan build:
+    YouTube sering memblokir IP pusat data."""
+    if not os.environ.get("SUARAKU_TEST_YOUTUBE"):
+        print("     (lewati: tes YouTube online hanya di server build)")
+        return
+    try:
+        res = download.search("creative commons music no copyright", 3)
+        print("     cari:", [(e.title[:40], int(e.duration)) for e in res])
+        files = download.Downloader().run(download.Request(
+            "https://www.youtube.com/watch?v=jNQXAC9IVRw", "mp3", str(TMP / "yt"), embed=True))
+        print("     YOUTUBE OK:", files, tools.probe(files[0]).describe())
+    except Exception as exc:  # noqa: BLE001
+        print("     YOUTUBE GAGAL (diabaikan):", str(exc).replace("\n", " ")[:400])
 
 
 if __name__ == "__main__":

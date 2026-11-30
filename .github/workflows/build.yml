@@ -65,6 +65,25 @@ jobs:
           & vendor/ffmpeg/ffmpeg.exe -hide_banner -version | Select-Object -First 1
           & vendor/ffmpeg/ffmpeg.exe -hide_banner -filters | Select-String "rubberband"
 
+      - name: Unduh mesin download (yt-dlp + Deno)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force vendor/downloader | Out-Null
+          Invoke-WebRequest "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" -OutFile vendor/downloader/yt-dlp.exe -UseBasicParsing
+          Invoke-WebRequest "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip" -OutFile deno.zip -UseBasicParsing
+          Expand-Archive deno.zip -DestinationPath deno_dl -Force
+          Copy-Item (Get-ChildItem deno_dl -Recurse -Filter deno.exe | Select-Object -First 1).FullName vendor/downloader/
+          @"
+          Mesin download SuaraKu:
+          - yt-dlp  (https://github.com/yt-dlp/yt-dlp)   lisensi Unlicense
+          - Deno    (https://github.com/denoland/deno)   lisensi MIT
+          yt-dlp disalin ke %LOCALAPPDATA%\SuaraKu\bin supaya bisa diperbarui dari menu Download.
+          "@ | Out-File vendor/downloader/LISENSI.txt -Encoding utf8
+          & vendor/downloader/yt-dlp.exe --version
+          & vendor/downloader/deno.exe --version
+          Get-ChildItem vendor/downloader | Format-Table Name, Length
+
       - name: Unduh model Whisper (suara jadi teks)
         shell: pwsh
         run: |
@@ -84,17 +103,21 @@ jobs:
           SUARAKU_FFPROBE: vendor/ffmpeg/ffprobe.exe
           SUARAKU_MODELS: vendor/models
           SUARAKU_TEST_SPEECH: vendor/speech.mp3
+          SUARAKU_YTDLP: vendor/downloader/yt-dlp.exe
+          SUARAKU_DENO: vendor/downloader/deno.exe
+          SUARAKU_TEST_YOUTUBE: "1"
           PYTHONUTF8: "1"
         run: python tests/test_core.py
 
       - name: Build exe (PyInstaller)
         run: pyinstaller packaging/suaraku.spec --noconfirm --clean
 
-      - name: Masukkan FFmpeg & model ke paket
+      - name: Masukkan FFmpeg, model & mesin download ke paket
         shell: pwsh
         run: |
           Copy-Item -Recurse vendor/ffmpeg dist/SuaraKu/ffmpeg
           Copy-Item -Recurse vendor/models dist/SuaraKu/models
+          Copy-Item -Recurse vendor/downloader dist/SuaraKu/downloader
           "{0:N0} MB" -f ((Get-ChildItem dist/SuaraKu -Recurse | Measure-Object Length -Sum).Sum / 1MB)
 
       - name: Cek mandiri exe (selftest)

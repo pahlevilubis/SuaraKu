@@ -50,6 +50,8 @@ class AboutPage(QWidget):
             "atau Cari & buang hening.",
             "7. Centang Subtitle di Gabung Video — kebanyakan orang menonton tanpa suara.",
             "8. Minta Asisten Claude bikin caption LinkedIn & status WA dari isi videomu.",
+            "9. Butuh musik latar? Menu Download → cari “no copyright music” → MP3 → Gabung Video. "
+            "Kalau download YouTube mulai gagal, klik Perbarui mesin download.",
         ]:
             l2.addWidget(hint(t))
         lay.addWidget(c2)
@@ -58,6 +60,7 @@ class AboutPage(QWidget):
         l3.addWidget(hint("SuaraKu memakai FFmpeg (ffmpeg.org, lisensi GPL), Qt/PySide6 (LGPL), "
                           "edge-tts, faster-whisper + model Whisper (MIT), font DejaVu (bebas). Mode "
                           "Live memakai VB-CABLE dari vb-audio.com (dipasang terpisah). Fitur Claude "
-                          "memakai Claude API dari Anthropic dengan API key milikmu."))
+                          "memakai Claude API dari Anthropic dengan API key milikmu. Download memakai "
+                          "yt-dlp (Unlicense) dan Deno (MIT)."))
         lay.addWidget(c3)
         lay.addStretch(1)
