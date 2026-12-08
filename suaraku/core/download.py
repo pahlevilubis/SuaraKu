@@ -15,7 +15,7 @@ import re
 import shutil
 import subprocess
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
 
@@ -148,6 +148,7 @@ class Entry:
     channel: str = ""
     duration: float = 0.0
     thumbnail: str = ""
+    id: str = ""
 
 
 @dataclass
@@ -161,6 +162,31 @@ class Info:
     is_playlist: bool = False
     is_live: bool = False
     entries: list[Entry] = field(default_factory=list)
+    playlist_title: str = ""
+    is_mix: bool = False        # Mix/radio otomatis YouTube (list=RD…): berulang & hampir tak berujung
+    video_id: str = ""          # link menunjuk satu lagu di dalam playlist/Mix
+
+
+def url_ids(url: str) -> tuple[str, str]:
+    """(id video, id playlist) dari link YouTube. Kosong kalau tidak ada."""
+    from urllib.parse import parse_qs, urlparse
+    try:
+        u = urlparse(url.strip())
+    except ValueError:
+        return "", ""
+    q = parse_qs(u.query)
+    vid = (q.get("v") or [""])[0]
+    host = (u.hostname or "").lower()
+    if not vid and host.endswith("youtu.be"):
+        vid = u.path.strip("/").split("/")[0]
+    if not vid and "/shorts/" in u.path:
+        vid = u.path.split("/shorts/", 1)[1].split("/")[0]
+    return vid, (q.get("list") or [""])[0]
+
+
+def is_mix_id(list_id: str) -> bool:
+    """Mix YouTube diawali 'RD' (kecuali RDCLAK… = album YouTube Music yang isinya tetap)."""
+    return bool(list_id) and list_id.startswith("RD") and not list_id.startswith("RDCLAK")
 
 
 def _thumb(d: dict) -> str:
@@ -193,7 +219,7 @@ def _entry(d: dict) -> Entry:
     if url and not url.startswith("http") and d.get("ie_key") == "Youtube":
         url = f"https://www.youtube.com/watch?v={url}"
     return Entry(url=url, title=d.get("title") or "", channel=d.get("channel") or d.get("uploader") or "",
-                 duration=float(d.get("duration") or 0), thumbnail=_thumb(d))
+                 duration=float(d.get("duration") or 0), thumbnail=_thumb(d), id=str(d.get("id") or ""))
 
 
 def fetch_info(url: str) -> Info:
@@ -208,6 +234,16 @@ def fetch_info(url: str) -> Info:
     if d.get("_type") == "playlist":
         info.is_playlist = True
         info.entries = [_entry(e) for e in (d.get("entries") or []) if e]
+        info.playlist_title = info.title
+        vid, list_id = url_ids(url)
+        info.is_mix = is_mix_id(str(d.get("id") or list_id))
+        if vid:
+            # Link satu lagu yang kebetulan dibuka dari playlist/Mix: tampilkan lagunya.
+            info.video_id = vid
+            hit = next((e for e in info.entries if e.id == vid), None)
+            if hit:
+                info.title, info.channel = hit.title or info.title, hit.channel or info.channel
+                info.duration, info.thumbnail = hit.duration, hit.thumbnail or info.thumbnail
         if not info.thumbnail and info.entries:
             info.thumbnail = info.entries[0].thumbnail
     return info
@@ -234,6 +270,9 @@ class Request:
     playlist: bool = False
     embed: bool = True
     title: str = ""            # untuk tampilan antrean
+    max_items: int = 0         # batasi jumlah lagu dari playlist/Mix (0 = semua)
+    mix: bool = False          # Mix: nama file tanpa nomor urut (nomor Mix tidak bermakna)
+    archive: str = ""          # file catatan ID yang sudah diunduh → lagu dobel dilewati
 
 
 def _fmt_sec(s: float) -> str:
@@ -253,8 +292,12 @@ def build_args(r: Request) -> list[str]:
         raise DownloadError(f"Jenis download tidak dikenal: {r.kind}")
     folder = Path(r.folder or ".")
     name = "%(title).120B [%(id)s].%(ext)s"
-    out = (folder / "%(playlist_title).80B" / f"%(playlist_index)03d - {name}") if r.playlist \
-        else folder / name
+    if not r.playlist:
+        out = folder / name
+    elif r.mix:
+        out = folder / "%(playlist_title).80B" / name
+    else:
+        out = folder / "%(playlist_title).80B" / f"%(playlist_index)03d - {name}"
     args = [*base_args(), "--newline", "--progress", "--no-mtime", "--windows-filenames",
             "--progress-template",
             f"download:{PROGRESS_TAG} %(progress.downloaded_bytes)s %(progress.total_bytes)s "
@@ -263,6 +306,11 @@ def build_args(r: Request) -> list[str]:
             "--print", f"after_move:{FILE_TAG}%(filepath)s",
             "-o", str(out),
             "--yes-playlist" if r.playlist else "--no-playlist"]
+    if r.playlist:
+        if r.archive:
+            args += ["--download-archive", r.archive]
+        if r.max_items and r.max_items > 0:
+            args += ["--playlist-items", f"1:{int(r.max_items)}"]
     audio = KINDS[r.kind][1]
     if r.kind == "mp3":
         args += ["-f", "ba/b", "-x", "--audio-format", "mp3", "--audio-quality", f"{r.mp3_quality}K"]
@@ -280,7 +328,8 @@ def build_args(r: Request) -> list[str]:
         if not audio:
             args += ["--force-keyframes-at-cuts"]
     if r.embed:
-        args += ["--embed-metadata", "--embed-thumbnail"]
+        # JPG: bisa disisipkan ke MP3, M4A & MP4 (WebP sering gagal dan tertinggal sebagai file)
+        args += ["--embed-metadata", "--embed-thumbnail", "--convert-thumbnails", "jpg"]
     args.append(r.url)
     return args
 
@@ -359,6 +408,7 @@ class Downloader:
     def __init__(self) -> None:
         self._proc: subprocess.Popen | None = None
         self._cancel = threading.Event()
+        self.skipped = 0          # jumlah lagu yang gagal/dilewati (mis. tidak tersedia)
 
     def cancel(self) -> None:
         self._cancel.set()
@@ -375,10 +425,33 @@ class Downloader:
                 pass
 
     def run(self, r: Request, on_progress: Callable[[Progress], None] | None = None,
-            on_stage: Callable[[str], None] | None = None) -> list[str]:
+            on_stage: Callable[[str], None] | None = None,
+            on_file: Callable[[str], None] | None = None) -> list[str]:
         if self._cancel.is_set():
             raise DownloadCancelled()
-        Path(r.folder).mkdir(parents=True, exist_ok=True)
+        folder = Path(r.folder)
+        folder.mkdir(parents=True, exist_ok=True)
+        before = _scan(folder)
+        archive = None
+        if r.playlist and not r.archive:
+            import tempfile
+            fd, archive = tempfile.mkstemp(prefix="SuaraKu-arsip-", suffix=".txt")
+            os.close(fd)
+            r = replace(r, archive=archive)
+        files: list[str] = []
+        self.skipped = 0
+        try:
+            files = self._run(r, on_progress, on_stage, on_file)
+            return files
+        finally:
+            _remove_junk(folder, before, files)
+            if archive:
+                try:
+                    os.remove(archive)
+                except OSError:
+                    pass
+
+    def _run(self, r: Request, on_progress, on_stage, on_file) -> list[str]:
         self._proc = subprocess.Popen(
             build_args(r), stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
             text=True, encoding="utf-8", errors="replace", creationflags=tools.NO_WINDOW, env=_env(),
@@ -394,6 +467,8 @@ class Downloader:
                     if on_stage and name and name != "MoveFiles":
                         on_stage(name)
                     continue
+                if ln.startswith("ERROR"):
+                    self.skipped += 1
                 err.append(ln)
                 del err[:-60]
 
@@ -405,7 +480,11 @@ class Downloader:
         for line in self._proc.stdout:
             line = line.rstrip("\r\n")
             if line.startswith(FILE_TAG):
-                files.append(line[len(FILE_TAG):].strip())
+                f = line[len(FILE_TAG):].strip()
+                files.append(f)
+                prev = None
+                if on_file:
+                    on_file(f)
                 continue
             if line.startswith(STAGE_TAG):
                 if on_stage:
@@ -420,13 +499,106 @@ class Downloader:
         t.join(timeout=3)
         if self._cancel.is_set():
             raise DownloadCancelled()
-        files = [f for f in files if f and os.path.exists(f)]
+        files = list(dict.fromkeys(f for f in files if f and os.path.exists(f)))
         if code != 0 and not files:
             raise DownloadError(friendly_error("\n".join(err)))
         if not files:
             raise DownloadError("Download selesai tapi file hasilnya tidak ditemukan.\n\n"
                                 + "\n".join(err[-3:]))
         return files
+
+
+# ---------------------------------------------------------------- kebersihan folder
+
+MEDIA_EXT = {".mp3", ".m4a", ".mp4", ".webm", ".mkv", ".opus", ".ogg", ".wav", ".flac", ".aac", ".mov"}
+IMAGE_EXT = {".webp", ".jpg", ".jpeg", ".png"}
+TEMP_EXT = {".part", ".ytdl", ".temp", ".tmp"}
+_ID_RE = re.compile(r"\[([A-Za-z0-9_-]{6,20})\]$")
+
+
+def _scan(folder: Path, depth: int = 2) -> set[str]:
+    out: set[str] = set()
+    try:
+        entries = list(os.scandir(folder))
+    except OSError:
+        return out
+    for e in entries:
+        try:
+            if e.is_file():
+                out.add(e.path)
+            elif depth > 1 and e.is_dir():
+                out |= _scan(Path(e.path), depth - 1)
+        except OSError:
+            continue
+    return out
+
+
+def _is_temp(path: str) -> bool:
+    low = os.path.basename(path).lower()
+    return (Path(low).suffix in TEMP_EXT or ".part-frag" in low or ".temp." in low
+            or low.endswith(".part.webp") or low.endswith(".part.jpg"))
+
+
+def _remove_junk(folder: Path, before: set[str], keep: list[str]) -> None:
+    """Hapus sisa cover/potongan sementara yang MUNCUL selama download ini saja."""
+    keep_set = set(keep)
+    for f in _scan(folder) - before:
+        if f in keep_set:
+            continue
+        if Path(f).suffix.lower() in IMAGE_EXT or _is_temp(f):
+            try:
+                os.remove(f)
+            except OSError:
+                pass
+
+
+@dataclass
+class Clutter:
+    path: str
+    reason: str          # "duplikat" / "sisa cover" / "sisa unduhan"
+    size: int = 0
+    keep: str = ""       # untuk duplikat: file yang dipertahankan
+
+
+def find_clutter(folder: str, depth: int = 2) -> list[Clutter]:
+    """Cari file yang aman dibuang di folder download SuaraKu:
+    - lagu/video yang sama (ID sama di nama file, format sama) lebih dari sekali → sisakan satu
+    - gambar cover yang tertinggal di samping lagunya (… [ID].webp/.jpg)
+    - potongan unduhan yang tidak selesai (.part, .ytdl)
+    """
+    files = sorted(_scan(Path(folder), depth))
+    out: list[Clutter] = []
+    groups: dict[tuple[str, str, str], list[str]] = {}
+    for f in files:
+        p = Path(f)
+        ext = p.suffix.lower()
+        if _is_temp(f):
+            out.append(Clutter(f, "sisa unduhan", _size(f)))
+            continue
+        m = _ID_RE.search(p.stem)
+        if ext in MEDIA_EXT:
+            if m:
+                groups.setdefault((str(p.parent), m.group(1), ext), []).append(f)
+    for f in files:
+        p = Path(f)
+        if p.suffix.lower() in IMAGE_EXT and _ID_RE.search(p.stem):
+            out.append(Clutter(f, "sisa cover", _size(f)))
+    for (_dir, _vid, _ext), paths in groups.items():
+        if len(paths) < 2:
+            continue
+        # pertahankan yang paling besar (paling lengkap), lalu yang nomornya paling kecil
+        best = sorted(paths, key=lambda x: (-_size(x), os.path.basename(x)))[0]
+        for f in paths:
+            if f != best:
+                out.append(Clutter(f, "duplikat", _size(f), keep=best))
+    return out
+
+
+def _size(path: str) -> int:
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
 
 
 def update() -> str:

@@ -7,7 +7,7 @@ by **Pahlevi Lubis**.
 
 | Menu | Gunanya |
 |---|---|
-| **Download** | Tempel link atau **cari di YouTube** → MP3 / M4A / MP4 (1080p, 720p, 480p, tertinggi). Juga TikTok, Instagram, Facebook, X, SoundCloud, dll. Bisa ambil sebagian saja (mulai–selesai), playlist, antrean, sisipkan judul & cover, lalu langsung lanjut ke Potong / Efek / Gabung / Suara → Teks. Memakai yt-dlp + Deno (ikut terpasang, bisa diperbarui dari aplikasi). Untuk pemakaian pribadi. |
+| **Download** | Tempel link atau **cari di YouTube** → MP3 / M4A / MP4 (1080p, 720p, 480p, tertinggi). Juga TikTok, Instagram, Facebook, X, SoundCloud, dll. Bisa ambil sebagian saja (mulai–selesai), playlist (link lagu dari Mix/playlist = lagu itu saja; Mix dibatasi jumlahnya & tanpa lagu dobel), antrean, **Rapikan folder** (lagu dobel & sisa cover → Recycle Bin), sisipkan judul & cover, lalu langsung lanjut ke Potong / Efek / Gabung / Suara → Teks. Memakai yt-dlp + Deno (ikut terpasang, bisa diperbarui dari aplikasi). Untuk pemakaian pribadi. |
 | **Potong** | Potong MP3/rekaman/video lewat **gelombang suara**: drag untuk memilih, buang/ambil bagian, pecah jadi beberapa file, fade in/out, **buang hening otomatis**, **edit pakai teks** (hapus kata di teks → suaranya ikut terpotong), dan **Rapikan dengan Claude** (buang “eh/emm” & kalimat yang diulang). |
 | **Konversi** | MP4 → MP3, M4A, WAV, OGG, FLAC; video ke MP4 / MP4 kecil 720p / MP4 tanpa suara. Bisa banyak file sekaligus dan potong (trim). |
 | **Rekam Suara** | Rekam narasi dari mic — **manual** atau **otomatis** (mulai saat kamu bicara, berhenti sendiri saat diam). Teleprompter bergulir, video referensi, rapatkan jeda hening, lalu otomatis **beri efek** dan **ketik jadi teks**. |

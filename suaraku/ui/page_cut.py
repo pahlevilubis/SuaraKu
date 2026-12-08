@@ -483,7 +483,7 @@ class CutPage(QWidget):
         self.sil_min = LabeledSlider("Hening minimal", 0.3, 3.0, 0.8, step=0.1, unit="detik")
         self.sil_keep = LabeledSlider("Sisakan jeda", 0.0, 1.0, 0.3, step=0.05, unit="detik",
                                       tip="Jeda yang tetap disisakan supaya bicara tidak terlalu rapat.")
-        self.sil_btn = QPushButton("Cari & buang hening")
+        self.sil_btn = QPushButton("Cari && buang hening")
         self.sil_btn.clicked.connect(self._silence)
         l3.addWidget(self.sil_db)
         l3.addWidget(self.sil_min)

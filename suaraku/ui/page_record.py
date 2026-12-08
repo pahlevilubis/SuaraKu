@@ -224,7 +224,7 @@ class RecordPage(QWidget):
 
         # --- cara merekam
         c2, l2 = card("Cara merekam")
-        self.mode_manual = QRadioButton("Manual — tekan Mulai & Stop")
+        self.mode_manual = QRadioButton("Manual — tekan Mulai && Stop")
         self.mode_auto = QRadioButton("Otomatis — mulai saat aku bicara, berhenti saat diam")
         grp = QButtonGroup(self)
         grp.addButton(self.mode_manual)

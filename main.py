@@ -366,7 +366,27 @@ def selftest(report: str) -> int:
             page._show_info(download.Info(url=url, title="Uji", channel="SuaraKu", duration=5))
             page._show_results([download.Entry(url, "Hasil 1", "Ch", 61)])
             page._done([str(tmp / "unduhan" / "x.mp3")])
-            return f"yt-dlp {ver} · deno ok · {', '.join(got)}"
+            mixinfo = download.Info(url="https://www.youtube.com/watch?v=pQoh-ENcrl8&list=RDx",
+                                    title="Lagu", is_playlist=True, is_mix=True, video_id="pQoh-ENcrl8",
+                                    playlist_title="Mix - Uji",
+                                    entries=[download.Entry("u", "Lagu", id="pQoh-ENcrl8")])
+            page._show_info(mixinfo)
+            if page.playlist.isChecked():
+                raise RuntimeError("link lagu dari Mix tidak boleh otomatis mengunduh seluruh Mix")
+            # rapikan folder → Recycle Bin
+            from suaraku.ui.page_download import TidyDialog, move_to_trash
+            messy = tmp / "berantakan"
+            messy.mkdir(exist_ok=True)
+            for name, n in (("045 - A [ab12CD34ef5].m4a", 50), ("118 - A [ab12CD34ef5].m4a", 50),
+                            ("248 - B [D-VytLhH-KE].m4a", 20), ("248 - B [D-VytLhH-KE].webp", 5)):
+                (messy / name).write_bytes(b"x" * n)
+            items = download.find_clutter(str(messy))
+            TidyDialog(str(messy), items, page)
+            ok, bad = move_to_trash([c.path for c in items])
+            left = sorted(p.name for p in messy.iterdir())
+            if ok != 2 or bad or left != ["045 - A [ab12CD34ef5].m4a", "248 - B [D-VytLhH-KE].m4a"]:
+                raise RuntimeError(f"rapikan folder gagal: ok={ok} bad={bad} sisa={left}")
+            return f"yt-dlp {ver} · deno ok · {', '.join(got)} · rapikan ok"
 
         check("Modul suara AI", _edge)
         check("Mesin download (yt-dlp + Deno)", _download)

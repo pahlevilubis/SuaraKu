@@ -53,7 +53,7 @@ class ClaudePage(QWidget):
         self.model.setCurrentIndex(max(0, self.model.findData(claude_ui.get_model())))
         self.model.currentIndexChanged.connect(lambda _i: claude_ui.set_model(self.model.currentData()))
         l1.addLayout(row(QLabel("Model"), self.model, None))
-        self.save_btn = QPushButton("Simpan & tes")
+        self.save_btn = QPushButton("Simpan && tes")
         self.save_btn.setObjectName("Primary")
         self.save_btn.clicked.connect(self._save_key)
         forget = QPushButton("Hapus kunci")

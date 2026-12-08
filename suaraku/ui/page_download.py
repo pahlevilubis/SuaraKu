@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import QFile, Qt, QThread, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QFileDialog, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QProgressBar, QPushButton, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QLabel, QLineEdit,
+    QListWidget, QListWidgetItem, QMessageBox, QProgressBar, QPushButton, QVBoxLayout, QWidget,
 )
 
 from ..core import download, tools
@@ -31,9 +31,65 @@ def _dur(sec: float) -> str:
     return tools.fmt_time(sec) if sec else ""
 
 
+def move_to_trash(paths: list[str]) -> tuple[int, list[str]]:
+    """Pindahkan ke Recycle Bin (masih bisa dikembalikan). Kembalikan (jumlah berhasil, gagal)."""
+    ok, bad = 0, []
+    for p in paths:
+        try:
+            res = QFile.moveToTrash(p)
+            moved = res[0] if isinstance(res, tuple) else bool(res)
+        except Exception:
+            moved = False
+        if moved:
+            ok += 1
+        else:
+            bad.append(p)
+    return ok, bad
+
+
+class TidyDialog(QDialog):
+    """Pratinjau file yang akan dipindah ke Recycle Bin."""
+
+    def __init__(self, folder: str, items: list, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Rapikan folder")
+        self.resize(760, 520)
+        lay = QVBoxLayout(self)
+        dup = [c for c in items if c.reason == "duplikat"]
+        cover = [c for c in items if c.reason == "sisa cover"]
+        temp = [c for c in items if c.reason == "sisa unduhan"]
+        total = sum(c.size for c in items)
+        parts = []
+        if dup:
+            parts.append(f"{len(dup)} lagu/video dobel")
+        if cover:
+            parts.append(f"{len(cover)} gambar cover sisa")
+        if temp:
+            parts.append(f"{len(temp)} potongan unduhan yang tidak selesai")
+        head = QLabel(f"Di <b>{folder}</b> ditemukan {', '.join(parts)} — total {_size(total)}.<br>"
+                      "Semua dipindah ke <b>Recycle Bin</b>, jadi masih bisa dikembalikan. "
+                      "Untuk yang dobel, satu file tetap disimpan.")
+        head.setWordWrap(True)
+        lay.addWidget(head)
+        lst = QListWidget()
+        lst.setObjectName("Files")
+        for c in items:
+            extra = f"   (yang disimpan: {Path(c.keep).name})" if c.keep else ""
+            lst.addItem(f"[{c.reason}]  {Path(c.path).name}{extra}")
+        lay.addWidget(lst, 1)
+        bb = QDialogButtonBox()
+        go = bb.addButton("Pindahkan ke Recycle Bin", QDialogButtonBox.ButtonRole.AcceptRole)
+        go.setObjectName("Primary")
+        bb.addButton("Batal", QDialogButtonBox.ButtonRole.RejectRole)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+
 class DownloadThread(QThread):
     progress = Signal(object)    # download.Progress
     stage = Signal(str)
+    file_done = Signal(str)
     done = Signal(list)
     failed = Signal(str)
     cancelled = Signal()
@@ -45,7 +101,8 @@ class DownloadThread(QThread):
 
     def run(self) -> None:
         try:
-            self.done.emit(self.dl.run(self.req, self.progress.emit, self.stage.emit))
+            self.done.emit(self.dl.run(self.req, self.progress.emit, self.stage.emit,
+                                       self.file_done.emit))
         except download.DownloadCancelled:
             self.cancelled.emit()
         except Exception as exc:
@@ -125,10 +182,21 @@ class DownloadPage(QWidget):
         self.meta.setWordWrap(True)
         self.playlist = QCheckBox("Download semua video di playlist")
         self.playlist.hide()
+        self.limit = QComboBox()
+        for n, label in [(10, "10 lagu pertama"), (25, "25 lagu pertama"), (50, "50 lagu pertama"),
+                         (100, "100 lagu pertama"), (0, "Semua")]:
+            self.limit.addItem(label, n)
+        self.limit.hide()
+        self.pl_note = QLabel("")
+        self.pl_note.setObjectName("Hint")
+        self.pl_note.setWordWrap(True)
+        self.pl_note.hide()
+        self.playlist.toggled.connect(self._pl_toggled)
         text_col = QVBoxLayout()
         text_col.addWidget(self.title)
         text_col.addWidget(self.meta)
-        text_col.addWidget(self.playlist)
+        text_col.addLayout(row(self.playlist, self.limit, None))
+        text_col.addWidget(self.pl_note)
         text_col.addStretch(1)
         l2.addLayout(row(self.thumb, text_col))
         lay.addWidget(c2)
@@ -152,7 +220,7 @@ class DownloadPage(QWidget):
             w.setMaximumWidth(130)
         l3.addLayout(row(QLabel("Ambil bagian saja (opsional):  mulai"), self.start, QLabel("selesai"),
                          self.end, None))
-        self.embed = QCheckBox("Sisipkan judul, nama channel & cover ke file")
+        self.embed = QCheckBox("Sisipkan judul, nama channel && cover ke file")
         self.embed.setChecked(True)
         l3.addWidget(self.embed)
         self.folder_lbl = QLabel("")
@@ -184,6 +252,10 @@ class DownloadPage(QWidget):
         self.cancel_btn.clicked.connect(self._cancel)
         l4.addWidget(self.bar)
         l4.addLayout(row(self.status, None, self.cancel_btn))
+        self.b_tidy = QPushButton("🧹 Rapikan folder…")
+        self.b_tidy.setToolTip("Cari lagu dobel & file sisa (cover .webp, unduhan setengah jadi), "
+                               "lalu pindahkan ke Recycle Bin.")
+        self.b_tidy.clicked.connect(self._tidy)
         self.b_open = QPushButton("Buka folder")
         self.b_open.clicked.connect(lambda: common.show_in_folder(self.last_files[-1] if self.last_files else ""))
         self.b_cut = QPushButton("Potong →")
@@ -197,7 +269,8 @@ class DownloadPage(QWidget):
         self.actions = [self.b_open, self.b_cut, self.b_fx, self.b_merge, self.b_text]
         for b in self.actions:
             b.setEnabled(False)
-        l4.addLayout(row(self.b_open, None, self.b_cut, self.b_fx, self.b_merge, self.b_text))
+        l4.addLayout(row(self.b_open, self.b_tidy, None, self.b_cut, self.b_fx, self.b_merge,
+                         self.b_text))
         lay.addWidget(c4)
 
         # mesin
@@ -294,11 +367,34 @@ class DownloadPage(QWidget):
         if info.is_live:
             bits.append("LIVE (belum bisa diunduh)")
         self.meta.setText(" · ".join(bits))
-        self.playlist.setVisible(info.is_playlist)
-        if info.is_playlist:
-            self.playlist.setText(f"Download semua video di playlist ({len(info.entries)} video)")
-            self.playlist.setChecked(True)
+        pl = info.is_playlist
+        self.playlist.setVisible(pl)
+        self.pl_note.setVisible(pl)
+        if pl:
+            n = len(info.entries)
+            what = "Mix" if info.is_mix else "playlist"
+            name = f"“{info.playlist_title}”" if info.playlist_title else "ini"
+            if info.video_id:
+                # Link satu lagu yang dibuka dari playlist/Mix → default: lagu itu saja.
+                self.playlist.setText(f"Download juga lagu lain di {what} ini")
+                checked = False
+                note = (f"Lagu ini dibuka dari {what} {name} ({n} lagu). Yang diunduh cuma lagu ini, "
+                        "kecuali kamu centang di atas.")
+            else:
+                self.playlist.setText(f"Download isi {what} ini ({n} lagu)")
+                checked = not info.is_mix
+                note = f"{what.capitalize()} {name}."
+            if info.is_mix:
+                note += (" Mix adalah radio otomatis YouTube, bukan playlist: isinya bisa ratusan dan "
+                         "lagunya berulang. Kalau dicentang, lagu yang sama tetap diunduh sekali saja.")
+            self.limit.setCurrentIndex(max(0, self.limit.findData(25 if info.is_mix else 0)))
+            self.pl_note.setText(note)
+            self.playlist.setChecked(checked)
+        self._pl_toggled(self.playlist.isChecked())
         self._load_thumb(info.thumbnail)
+
+    def _pl_toggled(self, on: bool) -> None:
+        self.limit.setVisible(bool(on) and self.playlist.isVisible())
 
     def _load_thumb(self, url: str) -> None:
         self.thumb.setPixmap(QPixmap())
@@ -363,12 +459,17 @@ class DownloadPage(QWidget):
         if start is not None and end is not None and end <= start:
             common.error_box(self, "Waktu selesai harus lebih besar dari waktu mulai.")
             return
-        title = self.info.title if self.info and self.info.url == url and self.info.title else url
-        playlist = bool(self.info and self.info.url == url and self.info.is_playlist
-                        and self.playlist.isChecked())
+        same = bool(self.info and self.info.url == url)
+        title = self.info.title if same and self.info.title else url
+        playlist = bool(same and self.info.is_playlist and self.playlist.isChecked())
+        max_items = int(self.limit.currentData() or 0) if playlist else 0
+        if playlist:
+            count = min(max_items, len(self.info.entries)) if max_items else len(self.info.entries)
+            title = f"{self.info.playlist_title or title} ({count} lagu)"
         req = download.Request(url=url, kind=self.kind.currentData(), folder=self.folder,
                                mp3_quality=self.quality.currentData(), start=start, end=end,
-                               playlist=playlist, embed=self.embed.isChecked(), title=title)
+                               playlist=playlist, embed=self.embed.isChecked(), title=title,
+                               max_items=max_items, mix=bool(same and self.info.is_mix))
         label = download.KINDS[req.kind][0].split(" (")[0]
         it = QListWidgetItem(f"⏳ Menunggu · {title} · {label}")
         self.qlist.addItem(it)
@@ -390,9 +491,11 @@ class DownloadPage(QWidget):
         self.cancel_btn.show()
         self.status.setObjectName("Hint")
         self.status.setText(f"Mengunduh: {req.title}")
+        self._count = 0
         t = DownloadThread(req, self)
         t.progress.connect(self._progress)
         t.stage.connect(self._stage)
+        t.file_done.connect(self._file_done)
         t.done.connect(self._done)
         t.failed.connect(self._failed)
         t.cancelled.connect(self._cancelled)
@@ -413,9 +516,16 @@ class DownloadPage(QWidget):
             bits.append(f"{_size(p.speed)}/dtk")
         if p.eta >= 0:
             bits.append(f"sisa {tools.fmt_time(p.eta)}")
-        if p.phase > 1:
+        if p.phase > 1 and not self._req.playlist:
             bits.append(f"file ke-{p.phase}")
-        self.status.setText(f"Mengunduh: {self._req.title} — " + " · ".join(b for b in bits if b))
+        head = f"lagu ke-{self._count + 1}" if self._req.playlist else self._req.title
+        self.status.setText(f"Mengunduh {head} — " + " · ".join(b for b in bits if b))
+
+    def _file_done(self, path: str) -> None:
+        self._count += 1
+        if self._req.playlist and self.current_item:
+            base = self.current_item.text().split("  ·  [", 1)[0]
+            self.current_item.setText(f"{base}  ·  [{self._count} selesai]")
 
     def _stage(self, name: str) -> None:
         self.bar.setRange(0, 0)
@@ -427,12 +537,16 @@ class DownloadPage(QWidget):
 
     def _done(self, files: list) -> None:
         self.last_files = files
+        skipped = self.thread.dl.skipped if self.thread else 0
         if self.current_item:
             name = Path(files[-1]).name if len(files) == 1 else f"{len(files)} file"
             self.current_item.setText(f"✓ Selesai · {name}")
         self.status.setObjectName("Ok")
-        self.status.setText(f"Selesai: {Path(files[-1]).name}" + (f" (+{len(files) - 1} lainnya)"
-                                                                  if len(files) > 1 else ""))
+        msg = f"Selesai: {Path(files[-1]).name}" + (f" (+{len(files) - 1} lainnya)"
+                                                    if len(files) > 1 else "")
+        if skipped:
+            msg += f" · {skipped} dilewati (tidak tersedia / dibatasi)"
+        self.status.setText(msg)
         self._repolish(self.status)
         for b in self.actions:
             b.setEnabled(True)
@@ -484,6 +598,37 @@ class DownloadPage(QWidget):
             self.to_merge_video.emit(f)
         else:
             self.to_merge_music.emit(f)
+
+    # ------------------------------------------------------------ rapikan folder
+    def _tidy(self) -> None:
+        if self.thread is not None:
+            common.error_box(self, "Tunggu download yang sedang berjalan selesai (atau Batal) dulu.")
+            return
+        folder = QFileDialog.getExistingDirectory(self, "Pilih folder yang mau dirapikan", self.folder)
+        if not folder:
+            return
+        self.b_tidy.setEnabled(False)
+        self.status.setText("Memeriksa folder…")
+        t = FuncThread(download.find_clutter, folder, parent=self)
+        t.done.connect(lambda items, f=folder: self._tidy_found(f, items))
+        t.failed.connect(lambda m: common.error_box(self, m))
+        t.finished.connect(lambda: (self.b_tidy.setEnabled(True), t.deleteLater()))
+        t.start()
+
+    def _tidy_found(self, folder: str, items: list) -> None:
+        self.status.setText("")
+        if not items:
+            QMessageBox.information(self, "Rapikan folder", "Folder ini sudah rapi — tidak ada lagu "
+                                    "dobel atau file sisa.")
+            return
+        if TidyDialog(folder, items, self).exec() != QDialog.DialogCode.Accepted:
+            return
+        ok, bad = move_to_trash([c.path for c in items])
+        msg = f"{ok} file dipindah ke Recycle Bin."
+        if bad:
+            msg += f"\n{len(bad)} file tidak bisa dipindah (mungkin sedang dibuka):\n" + \
+                   "\n".join(Path(b).name for b in bad[:8])
+        QMessageBox.information(self, "Rapikan folder", msg)
 
     def _update(self) -> None:
         if self.thread is not None:

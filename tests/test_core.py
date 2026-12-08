@@ -576,6 +576,10 @@ def test_download_local():
     try:
         info = download.fetch_info(url)
         assert info.title == "klip" and not info.is_playlist, info
+        files = download.Downloader().run(download.Request(url, "m4a", out, playlist=True, mix=True,
+                                                           max_items=5))
+        assert len(files) == 1 and files[0].endswith(".m4a"), files
+        os.remove(files[0])
         cases = [("mp3", None, None, 6.0, False), ("m4a", None, None, 6.0, False),
                  ("mp3", 1.0, 3.0, 2.0, False), ("v720", None, None, 6.0, True),
                  ("v480", 2.0, 4.0, 2.0, True)]
@@ -618,6 +622,65 @@ def test_download_youtube_live():
         print("     YOUTUBE OK:", files, tools.probe(files[0]).describe())
     except Exception as exc:  # noqa: BLE001
         print("     YOUTUBE GAGAL (diabaikan):", str(exc).replace("\n", " ")[:400])
+
+
+def test_download_playlist_logic():
+    assert download.url_ids("https://www.youtube.com/watch?v=pQoh-ENcrl8&list=RDpQoh-ENcrl8&start_radio=1") \
+        == ("pQoh-ENcrl8", "RDpQoh-ENcrl8")
+    assert download.url_ids("https://youtu.be/abcDEF12345?list=PL123") == ("abcDEF12345", "PL123")
+    assert download.url_ids("https://www.youtube.com/playlist?list=PLxyz") == ("", "PLxyz")
+    assert download.url_ids("https://www.youtube.com/shorts/Zz9_8yY7xX6") == ("Zz9_8yY7xX6", "")
+    assert download.is_mix_id("RDpQoh-ENcrl8") and download.is_mix_id("RDMM")
+    assert not download.is_mix_id("RDCLAK5uy_abc") and not download.is_mix_id("PL1") and not download.is_mix_id("")
+    try:
+        single = download.build_args(download.Request("u", "m4a", "F"))
+    except download.DownloadError:
+        print("     (lewati: yt-dlp tidak ada)")
+        return
+    assert "--no-playlist" in single and "--download-archive" not in single
+    assert "--convert-thumbnails" in single and "jpg" in single
+    mix = download.build_args(download.Request("u", "m4a", "F", playlist=True, mix=True,
+                                               max_items=25, archive="A.txt"))
+    out = mix[mix.index("-o") + 1]
+    assert "playlist_index" not in out and "playlist_title" in out, out
+    assert mix[mix.index("--download-archive") + 1] == "A.txt"
+    assert mix[mix.index("--playlist-items") + 1] == "1:25"
+    pl = download.build_args(download.Request("u", "mp3", "F", playlist=True))
+    assert "playlist_index" in pl[pl.index("-o") + 1] and "--playlist-items" not in pl
+    noembed = download.build_args(download.Request("u", "mp3", "F", embed=False))
+    assert "--convert-thumbnails" not in noembed
+
+
+def test_find_clutter_and_junk():
+    root = TMP / "rapikan"
+    sub = root / "Mix - Lagu Semangat"
+    sub.mkdir(parents=True, exist_ok=True)
+
+    def mk(p, n=100):
+        Path(p).write_bytes(b"x" * n)
+        return str(p)
+
+    keep = mk(sub / "045 - Ada Band - Haruskah Kumati [ab12CD34ef5].m4a", 100)
+    d1 = mk(sub / "118 - Ada Band - Haruskah Kumati [ab12CD34ef5].m4a", 100)
+    d2 = mk(sub / "240 - Ada Band - Haruskah Kumati [ab12CD34ef5].m4a", 60)
+    mk(sub / "248 - Jaz - Bersamamu [D-VytLhH-KE].m4a")
+    cov = mk(sub / "248 - Jaz - Bersamamu [D-VytLhH-KE].webp", 30)
+    mk(root / "Lagu [Zz9_8yY7xX6].mp3")
+    mk(root / "Lagu [Zz9_8yY7xX6].mp4")                   # format beda → bukan dobel
+    part = mk(root / "Lagu lain [Qq1_2Ww3Ee4].m4a.part", 10)
+    mk(root / "foto liburan.jpg")                          # tanpa [ID] → tidak disentuh
+    found = {c.path: c for c in download.find_clutter(str(root))}
+    assert set(found) == {d1, d2, cov, part}, sorted(Path(p).name for p in found)
+    assert found[d1].reason == "duplikat" and found[d1].keep == keep
+    assert found[cov].reason == "sisa cover" and found[part].reason == "sisa unduhan"
+    # pembersihan otomatis: hanya file sisa yang BARU muncul
+    before = download._scan(root)
+    new_webp = mk(root / "Baru [Rr5_6Tt7Yy8].webp")
+    new_part = mk(root / "Baru [Rr5_6Tt7Yy8].f140.m4a.part")
+    new_media = mk(root / "Baru [Rr5_6Tt7Yy8].m4a")
+    download._remove_junk(root, before, [new_media])
+    assert not Path(new_webp).exists() and not Path(new_part).exists()
+    assert Path(new_media).exists() and Path(cov).exists() and Path(part).exists()
 
 
 if __name__ == "__main__":

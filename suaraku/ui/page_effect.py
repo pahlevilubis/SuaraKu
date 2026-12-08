@@ -37,7 +37,7 @@ class VoiceControls(QWidget):
         self.reverb = LabeledSlider("Gema", 0, 100, 0, unit="%")
         self.denoise = LabeledSlider("Pembersih noise", 0, 100, 0, unit="%",
                                      tip="Membuang suara kipas, AC, dengung. Terlalu tinggi bisa bikin suara aneh.")
-        self.compress = QCheckBox("Padatkan volume (suara lebih tebal & stabil)")
+        self.compress = QCheckBox("Padatkan volume (suara lebih tebal && stabil)")
         self.deess = QCheckBox("Redam desis huruf “s”")
         self.normalize = QCheckBox("Samakan volume (standar media sosial)")
         self.robot = QCheckBox("Robot")
